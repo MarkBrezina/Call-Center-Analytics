@@ -1,0 +1,102 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%2300796b%22/%3E%3Ctext x=%2216%22 y=%2221%22 font-size=%2213%22 font-family=%22Arial%22 font-weight=%22bold%22 fill=%22white%22 text-anchor=%22middle%22%3EBC%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/css/style.css">
+<script src="assets/vendor/plotly.min.js"></script>
+<script src="assets/js/common.js"></script>
+<title>1 · Agents · Bestcallers MI</title>
+</head>
+<body>
+<main>
+  <div id="sim"></div>
+  <div class="page-head"><div><h1>1 · Agent distribution</h1>
+    <p class="muted">Which agents sit on which market team, and a quick read of their KPIs. Choose a team and a month, or the whole period.</p></div></div>
+  <div class="controls">
+    <div class="seg" id="teamSeg"></div>
+    <label class="field">Period <select id="period"></select></label>
+  </div>
+  <div class="tiles" id="tiles"></div>
+  <div class="grid g2">
+    <div class="card"><h2>Headcount by team</h2><div class="sub">Agents employed at any point in the period</div><div id="hcChart" class="chart short"></div></div>
+    <div class="card"><h2>Conversion vs handling time</h2><div class="sub">Each dot is an agent in the selection. Good is up and to the left</div><div id="scatter" class="chart short"></div></div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h2>Agent KPIs <span class="small muted" id="kpiLabel"></span></h2>
+    <div id="agentTable"></div>
+    <p class="note">Conversion is coloured against the agent's team average for the same period. FCR = share of customer calls with no repeat call within 7 days.
+      Welcome calls are outbound calls to customers with new bookings.</p>
+  </div>
+</main>
+<footer id="foot"></footer>
+<script>
+MI.chrome("agents.html", CC_PAGES, CC_BRAND); simNote(document.getElementById("sim"));
+const f = MI.fmt, mmss = (v) => (v == null ? "–" : `${Math.floor(Math.round(v) / 60)}:${String(Math.round(v) % 60).padStart(2, "0")}`);
+(async () => {
+  const [meta, agents, am] = await Promise.all(["meta.json", "agents.json", "agent_month.json"].map(MI.loadJSON));
+  const months = [...new Set(am.map((r) => r.month))].sort();
+  let team = "All";
+  document.getElementById("teamSeg").innerHTML = ["All", ...TEAM_ORDER].map((t) => `<button data-t="${t}" class="${t === team ? "on" : ""}">${t}</button>`).join("");
+  document.getElementById("period").innerHTML = `<option value="">Whole period</option>` + months.slice().reverse().map((m) => `<option value="${m}">${f.month(m)}</option>`).join("");
+  const info = Object.fromEntries(agents.map((a) => [a.agent_id, a]));
+
+  function aggregate(period) {
+    const rows = am.filter((r) => !period || r.month === period), by = {};
+    rows.forEach((r) => {
+      const a = (by[r.agent_id] ??= { agent_id: r.agent_id, team: r.team, calls: 0, ahtw: 0, holdw: 0, eligible: 0, sales: 0, value: 0, complaints: 0, cust: 0, rep: 0, wcA: 0, wcR: 0, wcU: 0 });
+      a.calls += r.calls; a.ahtw += r.aht_s * r.calls; a.holdw += r.hold_rate * r.calls; a.eligible += r.eligible; a.sales += r.sales; a.value += r.sales_value;
+      a.complaints += r.complaints; a.cust += r.customer_calls; a.rep += r.repeats; a.wcA += r.wc_attempted || 0; a.wcR += r.wc_reached || 0; a.wcU += r.wc_upsells || 0;
+    });
+    return Object.values(by).map((a) => ({ ...info[a.agent_id], ...a, aht: a.ahtw / a.calls, hold: a.holdw / a.calls, conv: a.eligible ? a.sales / a.eligible : null,
+      fcr: a.cust ? 1 - a.rep / a.cust : null, crate: a.complaints / a.calls }));
+  }
+
+  const table = MI.table(document.getElementById("agentTable"), [], [
+    { key: "name", label: "Agent", fmt: (v, r) => `<span class="chip" style="background:${teamColor(r.team)}"></span>${v} <span class="muted small">${r.agent_id}</span>` },
+    { key: "team", label: "Team" }, { key: "status", label: "Status", fmt: (v, r) => (v === "Left" ? `<span class="muted">Left ${r.end_date}</span>` : (r.start_date >= "2026-01-01" ? `New ${r.start_date}` : "Active")) },
+    { key: "contract", label: "Contract" }, { key: "calls", label: "Calls", num: true, fmt: (v) => f.num(v) },
+    { key: "aht", label: "AHT", num: true, fmt: mmss }, { key: "hold", label: "Hold rate", num: true, fmt: (v) => f.pct(v, 0) },
+    { key: "sales", label: "Bookings", num: true, fmt: (v) => f.num(v) },
+    { key: "conv", label: "Conversion", num: true, fmt: (v, r) => (v == null ? "–" : `<span class="${v >= r.teamConv ? "up" : "down"}">${f.pct(v)}</span>`) },
+    { key: "wcR", label: "Welcome calls", num: true, fmt: (v, r) => `${f.num(v)} <span class="muted small">/ ${f.num(r.wcA)}</span>` },
+    { key: "wcU", label: "Upsells", num: true, fmt: (v) => f.num(v) },
+    { key: "fcr", label: "FCR", num: true, fmt: (v) => f.pct(v, 0) }, { key: "crate", label: "Complaints", num: true, fmt: (v) => f.pct(v, 1) },
+  ], { sortKey: "conv", sortDir: -1, pageSize: 0, defaultDesc: ["calls", "sales", "conv", "wcR", "wcU", "fcr"] });
+
+  function update() {
+    const period = document.getElementById("period").value;
+    let rows = aggregate(period);
+    const teamConv = {}; TEAM_ORDER.forEach((t) => { const g = rows.filter((r) => r.team === t); teamConv[t] = g.reduce((s, r) => s + r.sales, 0) / g.reduce((s, r) => s + r.eligible, 0); });
+    rows.forEach((r) => { r.teamConv = teamConv[r.team]; });
+    const sel = rows.filter((r) => team === "All" || r.team === team);
+    const staff = agents.filter((a) => team === "All" || a.team === team);
+    const active = staff.filter((a) => a.status === "Active");
+    const calls = sel.reduce((s, r) => s + r.calls, 0), el = sel.reduce((s, r) => s + r.eligible, 0), sa = sel.reduce((s, r) => s + r.sales, 0);
+    document.getElementById("tiles").innerHTML = [
+      MI.tile("Active agents", f.num(active.length), `${f.num(active.reduce((s, a) => s + (a.contract === "Full-time" ? 1 : 0.55), 0), 1)} FTE`),
+      MI.tile("Joined in 2026", f.num(staff.filter((a) => a.start_date >= "2026-01-01").length), `${staff.filter((a) => a.status === "Left").length} left`),
+      MI.tile("Calls handled", f.num(calls), period ? f.month(period) : "whole period"),
+      MI.tile("Conversion", f.pct(sa / el), `${f.num(sa)} bookings`),
+      MI.tile("Avg handling time", mmss(sel.reduce((s, r) => s + r.aht * r.calls, 0) / calls), "talk + hold + wrap-up"),
+      MI.tile("Welcome calls reached", f.num(sel.reduce((s, r) => s + r.wcR, 0)), `${f.num(sel.reduce((s, r) => s + r.wcU, 0))} upsells`),
+    ].join("");
+    document.getElementById("kpiLabel").textContent = `${team === "All" ? "all teams" : team} · ${period ? f.month(period) : "whole period"}`;
+    table.update(sel);
+    const cats = [["Full-time", (a) => a.status === "Active" && a.contract === "Full-time"], ["Part-time", (a) => a.status === "Active" && a.contract === "Part-time"], ["Left", (a) => a.status === "Left"]];
+    MI.plot("hcChart", cats.map(([n, fn], i) => ({ y: TEAM_ORDER, x: TEAM_ORDER.map((t) => agents.filter((a) => a.team === t && fn(a)).length), name: n, type: "bar", orientation: "h",
+      marker: { color: i === 2 ? MI.css("--border") : MI.series(i + 1), line: { color: MI.css("--surface-1"), width: 2 } }, hovertemplate: `%{y} · ${n}: %{x}<extra></extra>` })),
+      { barmode: "stack", margin: { l: 90, r: 10, t: 30, b: 30 }, yaxis: { autorange: "reversed" } });
+    const pts = sel.filter((r) => r.conv != null && r.eligible >= 30);
+    MI.plot("scatter", [{ x: pts.map((r) => r.aht / 60), y: pts.map((r) => r.conv), text: pts.map((r) => `${r.name} (${r.team})`), type: "scatter", mode: "markers",
+      marker: { size: 10, color: MI.series(1), line: { color: MI.css("--surface-1"), width: 2 } }, hovertemplate: "<b>%{text}</b><br>AHT %{x:.1f} min<br>Conversion %{y:.1%}<extra></extra>" }],
+      { xaxis: { title: { text: "Average handling time (min)" } }, yaxis: { tickformat: ".0%", title: { text: "Conversion" } }, margin: { l: 56, r: 10, t: 10, b: 44 } });
+  }
+  document.querySelectorAll("#teamSeg button").forEach((b) => b.onclick = () => { team = b.dataset.t; document.querySelectorAll("#teamSeg button").forEach((x) => x.classList.toggle("on", x === b)); update(); });
+  document.getElementById("period").onchange = update;
+  update(); addEventListener("themechange", update);
+  document.getElementById("foot").textContent = `Simulated period ${meta.period_start} to ${meta.period_end} · built ${meta.built_utc} UTC`;
+})();
+</script>
+</body>
+</html>

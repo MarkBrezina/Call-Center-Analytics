@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%2300796b%22/%3E%3Ctext x=%2216%22 y=%2221%22 font-size=%2213%22 font-family=%22Arial%22 font-weight=%22bold%22 fill=%22white%22 text-anchor=%22middle%22%3EBC%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/css/style.css">
+<script src="assets/vendor/plotly.min.js"></script>
+<script src="assets/js/common.js"></script>
+<title>5 · Roster &amp; queue · Bestcallers MI</title>
+</head>
+<body>
+<main>
+  <div id="sim"></div>
+  <div class="page-head"><div><h1>5 · Roster &amp; queue optimisation</h1>
+    <p class="muted">When do calls arrive, how many agents are on the phones, and how many are needed to answer the target share of
+      calls quickly without paying for idle time? Staffing is modelled with Erlang C, the standard queueing model for call centres.</p></div></div>
+  <div class="card" style="margin-bottom:16px">
+    <div class="controls" style="margin:0">
+      <div class="seg" id="teamSeg"></div>
+      <label class="field">Service level target (%) <input id="sl" type="number" value="80" min="50" max="99" step="1"></label>
+      <label class="field">Answered within (s) <input id="thr" type="number" value="20" min="5" max="120" step="5"></label>
+      <label class="field">Handling time (s) <input id="aht" type="number" step="5"></label>
+      <label class="field">Volume change (%) <input id="vol" type="number" value="0" step="5"></label>
+      <label class="field">Shrinkage (%) <input id="shr" type="number" value="15" step="1" title="Share of paid time off the phones: breaks, training, welcome calls"></label>
+      <label class="field">Cost per agent hour (€) <input id="cph" type="number" step="1"></label>
+    </div>
+  </div>
+  <div class="tiles" id="tiles"></div>
+  <div class="grid g2">
+    <div class="card"><h2>Calls per hour</h2><div class="sub">Average inbound calls by weekday and hour, whole period</div><div id="heatCalls" class="chart"></div></div>
+    <div class="card"><h2>Staffing gap</h2><div class="sub">Agents needed on the phones minus agents available. Red = short, blue = more than needed</div><div id="heatGap" class="chart"></div></div>
+  </div>
+  <div class="grid g-wide" style="margin-top:16px">
+    <div class="card"><h2>Intraday profile <span class="small muted" id="dowLabel"></span></h2>
+      <div class="controls"><div class="seg" id="dowSeg"></div></div>
+      <div id="intraday" class="chart"></div></div>
+    <div class="card"><h2>What the target costs</h2><div class="sub">Agents needed at the busiest hour of the week, and the weekly cost of the roster, by service level</div><div id="slCurve" class="chart"></div></div>
+  </div>
+  <div class="card" style="margin-top:16px"><details><summary>Method</summary>
+    <p class="small" style="margin-top:8px">For each weekday and hour, offered load A = calls per hour × handling time ÷ 3600 (Erlangs). Erlang C gives the probability that a
+      call waits, P<sub>w</sub>, for N agents. Service level = 1 − P<sub>w</sub> · e<sup>−(N − A)·T / AHT</sup>, where T is the answer threshold. The required N is the smallest
+      number of agents that meets the target. Scheduled heads = N ÷ (1 − shrinkage). Erlang C ignores abandonment, so it slightly overstates waiting when
+      queues are long, which makes it a cautious planning tool.</p></details></div>
+</main>
+<footer id="foot"></footer>
+<script>
+MI.chrome("roster.html", CC_PAGES, CC_BRAND); simNote(document.getElementById("sim"));
+const f = MI.fmt, DOW = ["Mon", "Tue", "Wed", "Thu", "Fri"], HOURS = [9, 10, 11, 12, 13, 14, 15, 16];
+const hl = (h) => `${String(h).padStart(2, "0")}:00`;
+function erlangC(A, N) {
+  if (N <= A) return 1;
+  let s = 1, term = 1;
+  for (let k = 1; k < N; k++) { term *= A / k; s += term; }
+  term *= A / N; const top = term * N / (N - A);
+  return top / (s + top);
+}
+const slFor = (A, N, T, aht) => (N <= A ? 0 : 1 - erlangC(A, N) * Math.exp(-(N - A) * T / aht));
+const required = (A, target, T, aht) => { let N = Math.max(1, Math.floor(A) + 1); while (slFor(A, N, T, aht) < target && N < 200) N++; return N; };
+(async () => {
+  const [meta, q] = await Promise.all(["meta.json", "queue.json"].map(MI.loadJSON));
+  let team = "Germany", dow = 0;
+  document.getElementById("teamSeg").innerHTML = TEAM_ORDER.map((t) => `<button data-t="${t}" class="${t === team ? "on" : ""}">${t}</button>`).join("");
+  document.getElementById("dowSeg").innerHTML = DOW.map((d, i) => `<button data-d="${i}" class="${i === dow ? "on" : ""}">${d}</button>`).join("");
+  document.getElementById("cph").value = meta.econ.agent_cost_per_hour;
+  const setAht = () => { document.getElementById("aht").value = Math.round(q.aht_s[team]); };
+  setAht();
+  const v = (id) => +document.getElementById(id).value;
+
+  function model() {
+    const target = v("sl") / 100, T = v("thr"), aht = v("aht"), vol = 1 + v("vol") / 100, shr = v("shr") / 100;
+    return q.cells.filter((c) => c.team === team).map((c) => {
+      const lam = c.calls_per_hour * vol, A = lam * aht / 3600, need = required(A, target, T, aht);
+      return { ...c, lam, A, need, sched: Math.ceil(need / (1 - shr)), gap: need - c.agents, slNow: slFor(A, Math.floor(c.agents), T, aht) };
+    });
+  }
+  function update() {
+    const cells = model(), cost = v("cph"), shr = v("shr") / 100;
+    const grid = (fn) => DOW.map((_, d) => HOURS.map((h) => { const c = cells.find((x) => x.dow === d && x.hour === h); return c ? fn(c) : null; }));
+    const curHours = cells.reduce((s, c) => s + c.agents / (1 - shr), 0), reqHours = cells.reduce((s, c) => s + c.sched, 0);
+    const short = cells.filter((c) => c.gap > 0.5).length, offered = cells.reduce((s, c) => s + c.lam, 0);
+    const slNow = cells.reduce((s, c) => s + c.slNow * c.lam, 0) / offered, slObs = cells.reduce((s, c) => s + c.sl * c.calls_per_hour, 0) / cells.reduce((s, c) => s + c.calls_per_hour, 0);
+    const ab = cells.reduce((s, c) => s + c.abandoned * c.calls_per_hour, 0) / cells.reduce((s, c) => s + c.calls_per_hour, 0);
+    document.getElementById("tiles").innerHTML = [
+      MI.tile("Calls per week", f.num(offered * 1), `${team}, average week`),
+      MI.tile("Observed ≤20s / abandoned", `${f.pct(slObs, 0)} / ${f.pct(ab, 1)}`, "simulated history"),
+      MI.tile("Modelled service level now", f.pct(slNow, 0), `target ${v("sl")}% in ${v("thr")}s`, slNow >= v("sl") / 100 ? "up" : "down"),
+      MI.tile("Hours short of target", `${short} of 40`, "weekday-hour slots"),
+      MI.tile("Paid hours per week", `${f.num(reqHours)} needed`, `${f.num(curHours)} rostered now`),
+      MI.tile("Weekly cost change", `${reqHours >= curHours ? "+" : "-"}€${f.num(Math.abs(reqHours - curHours) * cost)}`, `at €${cost}/hour`, reqHours > curHours ? "down" : "up"),
+    ].join("");
+    const seq = [[0, "#e0f2ef"], [0.5, "#2bb3a0"], [1, "#00574d"]];
+    MI.plot("heatCalls", [{ type: "heatmap", x: HOURS.map(hl), y: DOW, z: grid((c) => c.lam), colorscale: seq, xgap: 2, ygap: 2,
+      texttemplate: "%{z:.0f}", textfont: { size: 11 }, hovertemplate: "%{y} %{x}: %{z:.1f} calls<extra></extra>", colorbar: { thickness: 10, outlinewidth: 0 } }],
+      { yaxis: { autorange: "reversed" }, margin: { l: 44, r: 10, t: 10, b: 30 } });
+    const gz = grid((c) => c.gap), lim = Math.max(2, ...gz.flat().map((x) => Math.abs(x ?? 0)));
+    MI.plot("heatGap", [{ type: "heatmap", x: HOURS.map(hl), y: DOW, z: gz, zmid: 0, zmin: -lim, zmax: lim, xgap: 2, ygap: 2,
+      colorscale: [[0, MI.css("--div-neg")], [0.5, MI.css("--div-mid")], [1, MI.css("--div-pos")]], texttemplate: "%{z:+.1f}", textfont: { size: 11, color: MI.css("--text-primary") },
+      customdata: grid((c) => [c.need, c.agents]), hovertemplate: "%{y} %{x}<br>Need %{customdata[0]} · available %{customdata[1]:.1f}<extra></extra>", colorbar: { thickness: 10, outlinewidth: 0 } }],
+      { yaxis: { autorange: "reversed" }, margin: { l: 44, r: 10, t: 10, b: 30 } });
+    const day = cells.filter((c) => c.dow === dow).sort((a, b) => a.hour - b.hour);
+    document.getElementById("dowLabel").textContent = `${team}, ${DOW[dow]}`;
+    MI.plot("intraday", [
+      { x: day.map((c) => hl(c.hour)), y: day.map((c) => c.agents), name: "Agents available", type: "scatter", mode: "lines+markers", line: { color: MI.series(1), width: 2, shape: "hv" }, hovertemplate: "Available %{y:.1f}<extra></extra>" },
+      { x: day.map((c) => hl(c.hour)), y: day.map((c) => c.need), name: "Agents needed", type: "scatter", mode: "lines+markers", line: { color: MI.series(2), width: 2, shape: "hv", dash: "dot" }, hovertemplate: "Needed %{y}<extra></extra>" },
+      { x: day.map((c) => hl(c.hour)), y: day.map((c) => c.A), name: "Workload (Erlangs)", type: "scatter", mode: "lines", line: { color: MI.css("--text-secondary"), width: 1.5 }, hovertemplate: "Load %{y:.1f} Erlangs<extra></extra>" },
+    ], { hovermode: "x unified", yaxis: { title: { text: "Agents" }, rangemode: "tozero" } });
+    const peak = cells.reduce((a, b) => (b.A > a.A ? b : a));
+    const targets = [0.6, 0.65, 0.7, 0.75, 0.8, 0.85, 0.9, 0.95];
+    const costs = targets.map((t) => cells.reduce((s, c) => s + Math.ceil(required(c.A, t, v("thr"), v("aht")) / (1 - shr)), 0) * cost);
+    MI.plot("slCurve", [
+      { x: targets, y: costs, type: "scatter", mode: "lines+markers", line: { color: MI.series(1), width: 2 }, marker: { size: 8 },
+        customdata: targets.map((t) => required(peak.A, t, v("thr"), v("aht"))), hovertemplate: "Target %{x:.0%}: €%{y:,.0f}/week<br>%{customdata} agents at the peak hour<extra></extra>" },
+    ], { xaxis: { tickformat: ".0%", title: { text: `Service level target (answered within ${v("thr")}s)` } }, yaxis: { tickprefix: "€", tickformat: "~s", title: { text: "Weekly roster cost" } }, showlegend: false });
+  }
+  document.querySelectorAll("#teamSeg button").forEach((b) => b.onclick = () => { team = b.dataset.t; document.querySelectorAll("#teamSeg button").forEach((x) => x.classList.toggle("on", x === b)); setAht(); update(); });
+  document.querySelectorAll("#dowSeg button").forEach((b) => b.onclick = () => { dow = +b.dataset.d; document.querySelectorAll("#dowSeg button").forEach((x) => x.classList.toggle("on", x === b)); update(); });
+  ["sl", "thr", "aht", "vol", "shr", "cph"].forEach((id) => document.getElementById(id).addEventListener("input", update));
+  update(); addEventListener("themechange", update);
+  document.getElementById("foot").textContent = `Simulated period ${meta.period_start} to ${meta.period_end} · built ${meta.built_utc} UTC`;
+})();
+</script>
+</body>
+</html>

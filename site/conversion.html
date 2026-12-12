@@ -1,0 +1,109 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%2300796b%22/%3E%3Ctext x=%2216%22 y=%2221%22 font-size=%2213%22 font-family=%22Arial%22 font-weight=%22bold%22 fill=%22white%22 text-anchor=%22middle%22%3EBC%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/css/style.css">
+<script src="assets/vendor/plotly.min.js"></script>
+<script src="assets/js/common.js"></script>
+<title>3 · Conversion history · Bestcallers MI</title>
+<style>
+  .multiples { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 12px; }
+  .mini { border: 1px solid var(--border); border-radius: 8px; padding: 8px 10px 4px; cursor: pointer; background: var(--surface-1); }
+  .mini.on { border-color: var(--accent); box-shadow: 0 0 0 1px var(--accent); }
+  .mini .t { display: flex; justify-content: space-between; font-size: .82rem; font-weight: 600; }
+  .mini .c { height: 110px; }
+</style>
+</head>
+<body>
+<main>
+  <div id="sim"></div>
+  <div class="page-head"><div><h1>3 · Agent conversion history</h1>
+    <p class="muted">Is each agent getting better, staying the same, or slipping? Monthly conversion against the team average, with a
+      weighted trend test so that one good or bad month does not decide the label.</p></div></div>
+  <div class="controls"><div class="seg" id="teamSeg"></div></div>
+
+  <div class="grid g-wide">
+    <div class="card">
+      <h2 id="aName">Agent</h2>
+      <div class="sub">Monthly conversion with a 95% interval (binomial), team average dotted</div>
+      <div id="detail" class="chart"></div>
+      <div class="kv" id="aKv" style="margin-top:8px"></div>
+    </div>
+    <div class="card">
+      <h2>Trend summary</h2>
+      <div class="sub">Slope of monthly conversion (percentage points per month), weighted by eligible calls. |t| &gt; 2 = clear trend</div>
+      <div id="trendTable" class="scroll-y"></div>
+    </div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h2>Every agent on the team <span class="small muted">click one to open it above</span></h2>
+    <div class="multiples" id="multiples"></div>
+  </div>
+</main>
+<footer id="foot"></footer>
+<script>
+MI.chrome("conversion.html", CC_PAGES, CC_BRAND); simNote(document.getElementById("sim"));
+const f = MI.fmt;
+(async () => {
+  const [meta, agents, am, tm] = await Promise.all(["meta.json", "agents.json", "agent_month.json", "team_month.json"].map(MI.loadJSON));
+  const months = [...new Set(am.map((r) => r.month))].sort();
+  const xm = { type: "category", tickvals: months, ticktext: months.map((m) => f.month(m).slice(0, 3)) };
+  let team = "Germany", agent = null;
+  document.getElementById("teamSeg").innerHTML = TEAM_ORDER.map((t) => `<button data-t="${t}" class="${t === team ? "on" : ""}">${t}</button>`).join("");
+  const series = (id) => months.map((m) => am.find((r) => r.agent_id === id && r.month === m));
+  const teamAvg = (t) => months.map((m) => tm.find((r) => r.team === t && r.month === m)?.conversion ?? null);
+  const tTable = MI.table(document.getElementById("trendTable"), [], [
+    { key: "name", label: "Agent" }, { key: "months", label: "Months", num: true },
+    { key: "conversion", label: "Conv.", num: true, fmt: (v) => f.pct(v) },
+    { key: "slope_pp", label: "pp/month", num: true, fmt: (v) => (v == null ? "–" : `${v > 0 ? "+" : ""}${v.toFixed(2)}`) },
+    { key: "t", label: "t", num: true, fmt: (v) => (v == null ? "–" : v.toFixed(1)) },
+    { key: "trend", label: "Trend", fmt: (v) => `<span class="trend-${v}">${v === "Improving" ? "▲ " : v === "Declining" ? "▼ " : ""}${v}</span>` },
+  ], { sortKey: "slope_pp", sortDir: -1, pageSize: 0, defaultDesc: ["slope_pp", "conversion", "t"] });
+
+  function detail() {
+    const a = agents.find((x) => x.agent_id === agent), s = series(agent);
+    const p = s.map((r) => (r && r.eligible ? r.sales / r.eligible : null));
+    const ci = s.map((r, i) => (r && r.eligible ? 1.96 * Math.sqrt(p[i] * (1 - p[i]) / r.eligible) : null));
+    document.getElementById("aName").innerHTML = `<span><span class="chip" style="background:${teamColor(a.team)}"></span>${a.name} <span class="muted small">${a.agent_id} · ${a.team}</span></span><span class="small trend-${a.trend}">${a.trend}</span>`;
+    MI.plot("detail", [
+      { x: months, y: p.map((v, i) => (v == null ? null : v + ci[i])), type: "scatter", mode: "lines", line: { width: 0 }, hoverinfo: "skip", showlegend: false, connectgaps: false },
+      { x: months, y: p.map((v, i) => (v == null ? null : Math.max(0, v - ci[i]))), type: "scatter", mode: "lines", line: { width: 0 }, fill: "tonexty", fillcolor: MI.series(1) + "26", hoverinfo: "skip", showlegend: false },
+      { x: months, y: teamAvg(a.team), name: `${a.team} average`, type: "scatter", mode: "lines", line: { color: MI.css("--text-secondary"), width: 1.5, dash: "dot" }, hovertemplate: "Team %{y:.1%}<extra></extra>" },
+      { x: months, y: p, name: a.name, type: "scatter", mode: "lines+markers", line: { color: MI.series(1), width: 2 }, marker: { size: 8 },
+        customdata: s.map((r) => (r ? [r.sales, r.eligible] : [0, 0])), hovertemplate: "%{y:.1%} (%{customdata[0]} of %{customdata[1]})<extra></extra>" },
+    ], { hovermode: "x unified", xaxis: xm, yaxis: { tickformat: ".0%", rangemode: "tozero" } });
+    const live = s.filter((r) => r && r.eligible >= 15);
+    const first = live.slice(0, 3), last = live.slice(-3), c = (g) => g.reduce((x, r) => x + r.sales, 0) / g.reduce((x, r) => x + r.eligible, 0);
+    document.getElementById("aKv").innerHTML = [["Started", a.start_date], ["Status", a.status === "Left" ? `Left ${a.end_date}` : "Active"],
+      ["Conversion, whole period", f.pct(a.conversion)], ["First three months → last three", live.length >= 6 ? `${f.pct(c(first))} → ${f.pct(c(last))}` : "–"],
+      ["Trend", a.slope_pp == null ? "not enough months" : `${a.slope_pp > 0 ? "+" : ""}${a.slope_pp.toFixed(2)} pp/month (t = ${a.t})`]]
+      .map(([k, v]) => `<span class="k">${k}</span><span class="v">${v}</span>`).join("");
+    document.querySelectorAll(".mini").forEach((m) => m.classList.toggle("on", m.dataset.a === agent));
+  }
+
+  const yMax = Math.max(0.5, ...am.filter((r) => r.eligible >= 10).map((r) => r.sales / r.eligible)) * 1.05;
+  function update() {
+    const list = agents.filter((a) => a.team === team).sort((a, b) => (b.slope_pp ?? -99) - (a.slope_pp ?? -99));
+    if (!list.find((a) => a.agent_id === agent)) agent = list[0].agent_id;
+    tTable.update(list);
+    const avg = teamAvg(team);
+    document.getElementById("multiples").innerHTML = list.map((a) => `<div class="mini" data-a="${a.agent_id}"><div class="t"><span>${a.name}</span><span class="trend-${a.trend}">${a.trend}</span></div><div class="c" id="m_${a.agent_id}"></div></div>`).join("");
+    list.forEach((a) => {
+      const s = series(a.agent_id);
+      Plotly.react(`m_${a.agent_id}`, [
+        { x: months, y: avg, type: "scatter", mode: "lines", line: { color: MI.css("--text-secondary"), width: 1, dash: "dot" }, hoverinfo: "skip" },
+        { x: months, y: s.map((r) => (r && r.eligible >= 10 ? r.sales / r.eligible : null)), type: "scatter", mode: "lines+markers", line: { color: MI.series(1), width: 2 }, marker: { size: 4 }, hovertemplate: "%{x}: %{y:.0%}<extra></extra>" },
+      ], MI.layout({ margin: { l: 32, r: 4, t: 4, b: 18 }, showlegend: false, xaxis: { ...xm, showticklabels: false }, yaxis: { tickformat: ".0%", range: [0, yMax], nticks: 3 } }), { displayModeBar: false, responsive: true, staticPlot: false });
+    });
+    document.querySelectorAll(".mini").forEach((m) => m.onclick = () => { agent = m.dataset.a; detail(); window.scrollTo({ top: 0, behavior: "smooth" }); });
+    detail();
+  }
+  document.querySelectorAll("#teamSeg button").forEach((b) => b.onclick = () => { team = b.dataset.t; document.querySelectorAll("#teamSeg button").forEach((x) => x.classList.toggle("on", x === b)); update(); });
+  update(); addEventListener("themechange", update);
+  document.getElementById("foot").textContent = `Simulated period ${meta.period_start} to ${meta.period_end} · built ${meta.built_utc} UTC`;
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,101 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%2300796b%22/%3E%3Ctext x=%2216%22 y=%2221%22 font-size=%2213%22 font-family=%22Arial%22 font-weight=%22bold%22 fill=%22white%22 text-anchor=%22middle%22%3EBC%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/css/style.css">
+<script src="assets/vendor/plotly.min.js"></script>
+<script src="assets/js/common.js"></script>
+<title>2 · Service quality · Bestcallers MI</title>
+</head>
+<body>
+<main>
+  <div id="sim"></div>
+  <div class="page-head"><div><h1>2 · Service quality</h1>
+    <p class="muted">Complaints, first-call resolution, ongoing cases, conversion, and whether every booking an agent logged has
+      appeared in AllFun Travels' own system.</p></div></div>
+  <div class="controls"><div class="seg" id="teamSeg"></div></div>
+  <div class="tiles" id="tiles"></div>
+
+  <div class="grid g3">
+    <div class="card"><h2>First-call resolution</h2><div class="sub">Customer calls with no repeat call within 7 days</div><div id="fcrChart" class="chart short"></div></div>
+    <div class="card"><h2>Complaints by category</h2><div class="sub">Cases opened in the period</div><div id="catChart" class="chart short"></div></div>
+    <div class="card"><h2>Case flow</h2><div class="sub">Cases opened and closed per month, all teams</div><div id="flowChart" class="chart short"></div></div>
+  </div>
+
+  <div class="grid g2" style="margin-top:16px">
+    <div class="card"><h2>Booking reconciliation</h2><div class="sub">Bookings logged by agents vs bookings registered by AllFun Travels, by month</div><div id="reconChart" class="chart"></div></div>
+    <div class="card"><h2>Registration delay</h2><div class="sub">Days from the agent logging a booking to AllFun registering it (15 = 15 or more)</div><div id="lagChart" class="chart"></div></div>
+  </div>
+
+  <div class="grid g2" style="margin-top:16px">
+    <div class="card"><h2>Open cases <span class="small muted" id="openCount"></span></h2><div id="openTable"></div></div>
+    <div class="card"><h2>Reconciliation exceptions <span class="small muted">latest 400</span></h2>
+      <div class="controls"><label class="field">Status <select id="exStatus"><option value="">All exceptions</option><option>Not registered by AllFun</option><option>Missing internally</option><option>Value mismatch</option></select></label></div>
+      <div id="exTable"></div></div>
+  </div>
+</main>
+<footer id="foot"></footer>
+<script>
+MI.chrome("quality.html", CC_PAGES, CC_BRAND); simNote(document.getElementById("sim"));
+const f = MI.fmt;
+(async () => {
+  const [meta, tm, cases, recon] = await Promise.all(["meta.json", "team_month.json", "cases.json", "recon.json"].map(MI.loadJSON));
+  const months = [...new Set(tm.map((r) => r.month))].sort();
+  const xm = { type: "category", tickvals: months, ticktext: months.map((m) => f.month(m).slice(0, 3)) };
+  let team = "All";
+  document.getElementById("teamSeg").innerHTML = ["All", ...TEAM_ORDER].map((t) => `<button data-t="${t}" class="${t === team ? "on" : ""}">${t}</button>`).join("");
+  const STATUS = ["Matched", "Value mismatch", "Not registered by AllFun", "Missing internally"];
+  const openT = MI.table(document.getElementById("openTable"), [], [
+    { key: "case_id", label: "Case" }, { key: "opened", label: "Opened" }, { key: "team", label: "Team" },
+    { key: "category", label: "Category" }, { key: "severity", label: "Severity", fmt: (v) => `<span class="pill ${v === "High" ? "fail" : v === "Medium" ? "warn" : "pass"}"><span class="dot"></span>${v}</span>` },
+    { key: "age_days", label: "Age (days)", num: true, fmt: (v) => (v > 14 ? `<span class="down">${v}</span>` : v) },
+  ], { sortKey: "age_days", sortDir: -1, pageSize: 10, defaultDesc: ["age_days"] });
+  const exT = MI.table(document.getElementById("exTable"), [], [
+    { key: "booking_ref", label: "Booking" }, { key: "month", label: "Month" }, { key: "agent_id", label: "Agent" },
+    { key: "status", label: "Status", fmt: (v) => v.replace(" by AllFun", "") }, { key: "booking_value", label: "Logged €", num: true, fmt: (v) => (v == null ? "–" : f.num(v)) },
+    { key: "value_registered", label: "AllFun €", num: true, fmt: (v) => (v == null ? "–" : f.num(v)) },
+  ], { pageSize: 10, sortKey: "month", sortDir: -1 });
+
+  function update() {
+    const T = (r) => team === "All" || r.team === team;
+    const rows = tm.filter(T), s = (k) => rows.reduce((a, r) => a + (r[k] || 0), 0);
+    const open = cases.open.filter(T);
+    const rc = recon.by_team_month.filter(T), rs = (k) => rc.reduce((a, r) => a + (r[k] || 0), 0);
+    const total = STATUS.reduce((a, k) => a + rs(k), 0);
+    document.getElementById("tiles").innerHTML = [
+      MI.tile("Complaints", f.num(s("complaints")), `${f.num(1000 * s("complaints") / s("handled"), 1)} per 1,000 calls`),
+      MI.tile("First-call resolution", f.pct(1 - s("repeats") / s("customer_calls")), `${f.num(s("repeats"))} repeat calls`),
+      MI.tile("Open cases", f.num(open.length), `${open.filter((c) => c.age_days > 14).length} older than 14 days`, open.some((c) => c.age_days > 14) ? "down" : ""),
+      MI.tile("Conversion", f.pct(s("sales") / s("eligible")), `${f.num(s("sales"))} bookings`),
+      MI.tile("Bookings matched", f.pct(rs("Matched") / total), `${f.num(total)} bookings checked`),
+      MI.tile("Not registered by AllFun", f.num(rs("Not registered by AllFun")), `${f.num(rs("Missing internally"))} missing internally`, "down"),
+    ].join("");
+    const pm = (fn) => months.map((m) => fn(rows.filter((r) => r.month === m)));
+    const ss = (g, k) => g.reduce((a, r) => a + (r[k] || 0), 0);
+    MI.plot("fcrChart", [{ x: months, y: pm((g) => 1 - ss(g, "repeats") / ss(g, "customer_calls")), type: "scatter", mode: "lines+markers", line: { color: MI.series(1), width: 2 }, marker: { size: 6 }, hovertemplate: "%{y:.1%}<extra></extra>" }],
+      { xaxis: xm, yaxis: { tickformat: ".1%" }, showlegend: false, margin: { l: 50, r: 10, t: 10, b: 36 } });
+    const cat = {}; cases.by_category.filter(T).forEach((r) => { cat[r.category] = (cat[r.category] || 0) + r.n; });
+    const ce = Object.entries(cat).sort((a, b) => a[1] - b[1]);
+    MI.plot("catChart", [{ y: ce.map((c) => c[0]), x: ce.map((c) => c[1]), type: "bar", orientation: "h", marker: { color: MI.series(2) }, hovertemplate: "%{y}: %{x:,}<extra></extra>" }],
+      { margin: { l: 100, r: 10, t: 10, b: 30 }, showlegend: false });
+    MI.plot("flowChart", [["opened", 1], ["closed", 3]].map(([k, i]) => ({ x: cases.flow.map((r) => r.month), y: cases.flow.map((r) => r[k]), name: k[0].toUpperCase() + k.slice(1), type: "bar",
+      marker: { color: MI.series(i), line: { color: MI.css("--surface-1"), width: 2 } } })), { barmode: "group", hovermode: "x unified", xaxis: xm, margin: { l: 46, r: 10, t: 30, b: 36 } });
+    MI.plot("reconChart", STATUS.map((st, i) => ({ x: months, y: months.map((m) => rc.filter((r) => r.month === m).reduce((a, r) => a + (r[st] || 0), 0)), name: st, type: "bar",
+      marker: { color: [MI.css("--border"), MI.series(4), MI.series(8), MI.series(7)][i], line: { color: MI.css("--surface-1"), width: 1 } } })),
+      { barmode: "stack", hovermode: "x unified", xaxis: xm });
+    MI.plot("lagChart", [{ x: recon.lag_hist.days, y: recon.lag_hist.n, type: "bar", marker: { color: MI.series(1), line: { color: MI.css("--surface-1"), width: 2 } }, hovertemplate: "%{x} days: %{y:,} bookings<extra></extra>" }],
+      { xaxis: { title: { text: "Days" }, dtick: 1, range: [-0.6, 15.6] }, showlegend: false, margin: { l: 50, r: 10, t: 10, b: 44 } });
+    document.getElementById("openCount").textContent = `${open.length} as of ${meta.period_end}`;
+    openT.update(open);
+    const st = document.getElementById("exStatus").value;
+    exT.update(recon.exceptions.filter((r) => T(r) && (!st || r.status === st)));
+  }
+  document.querySelectorAll("#teamSeg button").forEach((b) => b.onclick = () => { team = b.dataset.t; document.querySelectorAll("#teamSeg button").forEach((x) => x.classList.toggle("on", x === b)); update(); });
+  document.getElementById("exStatus").onchange = update;
+  update(); addEventListener("themechange", update);
+  document.getElementById("foot").textContent = `Simulated period ${meta.period_start} to ${meta.period_end} · built ${meta.built_utc} UTC`;
+})();
+</script>
+</body>
+</html>

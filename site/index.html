@@ -1,0 +1,84 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%2300796b%22/%3E%3Ctext x=%2216%22 y=%2221%22 font-size=%2213%22 font-family=%22Arial%22 font-weight=%22bold%22 fill=%22white%22 text-anchor=%22middle%22%3EBC%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/css/style.css">
+<script src="assets/vendor/plotly.min.js"></script>
+<script src="assets/js/common.js"></script>
+<title>Bestcallers MI · AllFun Travels contact centre</title>
+<meta name="description" content="Management information for a simulated multi-market holiday contact centre: agents, service quality, conversion, targets, profitability and rostering.">
+</head>
+<body>
+<main>
+  <div id="sim"></div>
+  <section class="hero">
+    <h1>Bestcallers ApS · AllFun Travels contract</h1>
+    <p>Bestcallers answers AllFun Travels' service and sales lines for five markets, Monday to Friday 09:00–17:00, at about
+      100 calls an hour. Existing customers call about their bookings; family members and new callers are the sales
+      opportunity. These dashboards are what the team managers use to run the contract.</p>
+  </section>
+  <div class="tiles" id="tiles"></div>
+
+  <div class="grid g3 cards-link" style="margin-bottom:16px">
+    <a class="card" href="agents.html"><span class="kicker">Dashboard 1</span><h2>Agent distribution</h2><p>Who is on which team and how each agent performs on calls, hold, conversion, welcome calls and first-call resolution.</p></a>
+    <a class="card" href="quality.html"><span class="kicker">Dashboard 2</span><h2>Service quality</h2><p>Complaints, first-call resolution, open cases, conversion, and bookings logged internally vs registered by AllFun.</p></a>
+    <a class="card" href="conversion.html"><span class="kicker">Dashboard 3</span><h2>Conversion history</h2><p>Each agent's monthly conversion against the team, with a statistical test for improving, stable or declining.</p></a>
+    <a class="card" href="targets.html"><span class="kicker">Dashboard 4</span><h2>Targets &amp; profitability</h2><p>Monthly booking and conversion goals by team, contract revenue, agent cost and telephony fees.</p></a>
+    <a class="card" href="roster.html"><span class="kicker">Dashboard 5</span><h2>Roster &amp; queue</h2><p>Calls by weekday and hour against agents on shift, and an Erlang C model of the roster that meets the service target.</p></a>
+    <div class="card"><span class="kicker" style="color:var(--text-secondary)">Data</span><h2>Download</h2>
+      <p>The last two weeks of the simulated call log: <a href="data/sample_call_log_last_2_weeks.csv" download>CSV</a>.
+      Full generator and SQL models on <a href="https://github.com/MarkBrezina/Call-Center-Analytics">GitHub</a>.</p></div>
+  </div>
+
+  <div class="grid g2">
+    <div class="card"><h2>Calls offered per month</h2><div class="sub">Inbound calls by market team</div><div id="volChart" class="chart"></div></div>
+    <div class="card"><h2>Conversion rate by team</h2><div class="sub">Bookings ÷ eligible sales calls from new callers and family members</div><div id="convChart" class="chart"></div></div>
+  </div>
+  <div class="card" style="margin-top:16px">
+    <h2>Team summary <span class="small muted" id="lm"></span></h2>
+    <div id="teamTable"></div>
+  </div>
+</main>
+<footer id="foot"></footer>
+<script>
+MI.chrome("index.html", CC_PAGES, CC_BRAND); simNote(document.getElementById("sim"));
+const f = MI.fmt, eur = (v) => (v == null ? "–" : "€" + Math.round(v).toLocaleString("en-GB"));
+(async () => {
+  const [meta, tm] = await Promise.all(["meta.json", "team_month.json"].map(MI.loadJSON));
+  const sum = (k, rows = tm) => rows.reduce((s, r) => s + (r[k] || 0), 0);
+  const handled = sum("handled"), offered = sum("offered");
+  const sl = tm.reduce((s, r) => s + r.sl_20s * r.handled, 0) / handled;
+  const margin = sum("revenue") - sum("agent_cost") - sum("telephony_fees");
+  document.getElementById("tiles").innerHTML = [
+    MI.tile("Calls offered", f.num(offered), `${f.month(meta.period_start.slice(0, 7))} – ${f.month(meta.period_end.slice(0, 7))}`),
+    MI.tile("Answered within 20s", f.pct(sl), "of answered calls"),
+    MI.tile("Abandoned", f.pct(sum("abandoned") / offered), `${f.num(sum("abandoned"))} calls`),
+    MI.tile("Conversion", f.pct(sum("sales") / sum("eligible")), `${f.num(sum("sales"))} bookings`),
+    MI.tile("First-call resolution", f.pct(1 - sum("repeats") / sum("customer_calls")), "no repeat within 7 days"),
+    MI.tile("Contract margin", eur(margin), `${f.pct(margin / sum("revenue"))} of revenue`, margin > 0 ? "up" : "down"),
+  ].join("");
+  const months = [...new Set(tm.map((r) => r.month))].sort();
+  const draw = () => {
+    MI.plot("volChart", TEAM_ORDER.map((t) => ({ x: months, y: months.map((m) => tm.find((r) => r.team === t && r.month === m)?.offered), name: t, type: "bar",
+      marker: { color: teamColor(t), line: { color: MI.css("--surface-1"), width: 1 } }, hovertemplate: `${t}: %{y:,}<extra></extra>` })), { barmode: "stack", hovermode: "x unified", xaxis: { type: "category", tickvals: months, ticktext: months.map((m) => f.month(m).slice(0, 3)) } });
+    MI.plot("convChart", TEAM_ORDER.map((t) => ({ x: months, y: months.map((m) => tm.find((r) => r.team === t && r.month === m)?.conversion), name: t, type: "scatter", mode: "lines+markers",
+      line: { color: teamColor(t), width: 2 }, marker: { size: 6 }, hovertemplate: `${t}: %{y:.1%}<extra></extra>` })), { hovermode: "x unified", yaxis: { tickformat: ".0%" }, xaxis: { type: "category", tickvals: months, ticktext: months.map((m) => f.month(m).slice(0, 3)) } });
+  };
+  draw(); addEventListener("themechange", draw);
+  const last = months.at(-1);
+  document.getElementById("lm").textContent = f.month(last);
+  MI.table(document.getElementById("teamTable"), tm.filter((r) => r.month === last).map((r) => ({ ...r, margin: r.revenue - r.agent_cost - r.telephony_fees, ab: r.abandoned / r.offered })), [
+    { key: "team", label: "Team", fmt: (v) => `<span class="chip" style="background:${teamColor(v)}"></span>${v}` },
+    { key: "offered", label: "Offered", num: true, fmt: (v) => f.num(v) }, { key: "ab", label: "Abandoned", num: true, fmt: (v) => f.pct(v) },
+    { key: "sl_20s", label: "≤20s", num: true, fmt: (v) => f.pct(v, 0) }, { key: "aht_s", label: "AHT", num: true, fmt: (v) => `${Math.floor(Math.round(v) / 60)}:${String(Math.round(v) % 60).padStart(2, "0")}` },
+    { key: "conversion", label: "Conversion", num: true, fmt: (v, r) => `<span class="${v >= r.conversion_target ? "up" : "down"}">${f.pct(v)}</span>` },
+    { key: "conversion_target", label: "Target", num: true, fmt: (v) => f.pct(v, 0) },
+    { key: "sales", label: "Bookings", num: true, fmt: (v, r) => `<span class="${v >= r.bookings_target ? "up" : "down"}">${f.num(v)}</span> / ${f.num(r.bookings_target)}` },
+    { key: "fcr", label: "FCR", num: true, fmt: (v) => f.pct(v, 0) }, { key: "margin", label: "Margin", num: true, fmt: eur },
+  ], { pageSize: 0, sortKey: "offered", sortDir: -1 });
+  document.getElementById("foot").innerHTML = `Simulated period ${meta.period_start} to ${meta.period_end} · built ${meta.built_utc} UTC · amounts in EUR`;
+})();
+</script>
+</body>
+</html>

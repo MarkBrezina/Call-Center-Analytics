@@ -1,0 +1,110 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 32 32%22%3E%3Crect width=%2232%22 height=%2232%22 rx=%228%22 fill=%22%2300796b%22/%3E%3Ctext x=%2216%22 y=%2221%22 font-size=%2213%22 font-family=%22Arial%22 font-weight=%22bold%22 fill=%22white%22 text-anchor=%22middle%22%3EBC%3C/text%3E%3C/svg%3E">
+<link rel="stylesheet" href="assets/css/style.css">
+<script src="assets/vendor/plotly.min.js"></script>
+<script src="assets/js/common.js"></script>
+<title>4 · Targets &amp; profitability · Bestcallers MI</title>
+</head>
+<body>
+<main>
+  <div id="sim"></div>
+  <div class="page-head"><div><h1>4 · Targets &amp; profitability</h1>
+    <p class="muted">Did each team reach its booking and conversion goals for the month, and what did the contract earn after agent
+      cost and call fees? Contract terms are illustrative and listed at the bottom.</p></div>
+    <label class="field">Month <select id="month"></select></label></div>
+  <div class="tiles" id="tiles"></div>
+
+  <div class="grid g2">
+    <div class="card"><h2>Bookings vs target</h2><div class="sub">Bar = actual, line = monthly target</div><div id="bBook"></div></div>
+    <div class="card"><h2>Conversion vs target</h2><div class="sub">Bar = actual, line = target conversion rate</div><div id="bConv"></div></div>
+  </div>
+
+  <div class="grid g2" style="margin-top:16px">
+    <div class="card"><h2>Revenue and cost per month</h2><div class="sub">Bars: agent cost and telephony fees. Line: contract revenue</div><div id="pnl" class="chart"></div></div>
+    <div class="card"><h2>Booking target attainment</h2><div class="sub">Actual bookings as % of target, by team and month</div><div id="attain" class="chart"></div></div>
+  </div>
+
+  <div class="card" style="margin-top:16px">
+    <h2>Team P&amp;L <span class="small muted" id="pnlMonth"></span></h2>
+    <div id="pnlTable"></div>
+    <p class="note" id="terms"></p>
+  </div>
+</main>
+<footer id="foot"></footer>
+<script>
+MI.chrome("targets.html", CC_PAGES, CC_BRAND); simNote(document.getElementById("sim"));
+const f = MI.fmt, eur = (v) => (v == null ? "–" : (v < 0 ? "-€" : "€") + Math.abs(Math.round(v)).toLocaleString("en-GB"));
+(async () => {
+  const [meta, tm] = await Promise.all(["meta.json", "team_month.json"].map(MI.loadJSON));
+  const E = meta.econ, months = [...new Set(tm.map((r) => r.month))].sort();
+  const xm = { type: "category", tickvals: months, ticktext: months.map((m) => f.month(m).slice(0, 3)) };
+  document.getElementById("month").innerHTML = months.slice().reverse().map((m) => `<option value="${m}">${f.month(m)}</option>`).join("");
+  tm.forEach((r) => {
+    r.rev_calls = r.handled * E.fee_per_inbound_call; r.rev_welcome = r.wc_reached * E.fee_per_welcome_call;
+    r.rev_comm = (r.sales_value + r.wc_upsell_value) * E.commission; r.margin = r.revenue - r.agent_cost - r.telephony_fees;
+  });
+  const table = MI.table(document.getElementById("pnlTable"), [], [
+    { key: "team", label: "Team", fmt: (v) => `<span class="chip" style="background:${teamColor(v)}"></span>${v}` },
+    { key: "handled", label: "Calls", num: true, fmt: (v) => f.num(v) }, { key: "rev_calls", label: "Call fees", num: true, fmt: eur },
+    { key: "rev_welcome", label: "Welcome fees", num: true, fmt: eur }, { key: "rev_comm", label: "Commission", num: true, fmt: eur },
+    { key: "revenue", label: "Revenue", num: true, fmt: eur }, { key: "agent_cost", label: "Agent cost", num: true, fmt: eur },
+    { key: "telephony_fees", label: "Telephony", num: true, fmt: eur }, { key: "margin", label: "Margin", num: true, fmt: (v) => `<span class="${v < 0 ? "down" : "up"}">${eur(v)}</span>` },
+    { key: "cpc", label: "Cost / call", num: true, fmt: (v) => `€${v.toFixed(2)}` }, { key: "cpb", label: "Cost / booking", num: true, fmt: (v) => `€${v.toFixed(0)}` },
+  ], { pageSize: 0, sortKey: "margin", sortDir: -1, defaultDesc: ["margin", "revenue", "handled"] });
+
+  function bullets(el, rows, val, tgt, fmtv, max) {
+    document.getElementById(el).innerHTML = rows.map((r) => {
+      const v = r[val], t = r[tgt], ok = v >= t;
+      return `<div class="bullet"><span><span class="chip" style="background:${teamColor(r.team)}"></span>${r.team}</span>
+        <div class="track" title="Target ${fmtv(t)}"><div class="bar" style="width:${Math.min(100, 100 * v / max)}%;background:${ok ? MI.css("--good") : MI.css("--serious")}"></div>
+        <div class="tgt" style="left:${Math.min(99.5, 100 * t / max)}%"></div></div>
+        <span class="val">${fmtv(v)} <span class="small ${ok ? "up" : "down"}">${ok ? "✓" : "✗"} ${fmtv(t)}</span></span></div>`;
+    }).join("");
+  }
+
+  function update() {
+    const m = document.getElementById("month").value, rows = tm.filter((r) => r.month === m).sort((a, b) => TEAM_ORDER.indexOf(a.team) - TEAM_ORDER.indexOf(b.team));
+    rows.forEach((r) => { r.cpc = (r.agent_cost + r.telephony_fees) / r.handled; r.cpb = (r.agent_cost + r.telephony_fees) / r.sales; });
+    const s = (k) => rows.reduce((a, r) => a + r[k], 0);
+    const onTarget = rows.filter((r) => r.sales >= r.bookings_target && r.conversion >= r.conversion_target).length;
+    document.getElementById("tiles").innerHTML = [
+      MI.tile("Bookings", f.num(s("sales")), `target ${f.num(s("bookings_target"))} (${f.pct(s("sales") / s("bookings_target"), 0)})`, s("sales") >= s("bookings_target") ? "up" : "down"),
+      MI.tile("Teams on both targets", `${onTarget} / ${rows.length}`, "bookings and conversion"),
+      MI.tile("Revenue", eur(s("revenue")), `commission ${eur(s("rev_comm"))}`),
+      MI.tile("Agent cost", eur(s("agent_cost")), `${f.num(s("agent_hours"))} agent hours`),
+      MI.tile("Telephony fees", eur(s("telephony_fees")), `€${(s("telephony_fees") / s("offered")).toFixed(2)} per call offered`),
+      MI.tile("Margin", eur(s("margin")), f.pct(s("margin") / s("revenue")), s("margin") < 0 ? "down" : "up"),
+    ].join("");
+    bullets("bBook", rows, "sales", "bookings_target", (v) => f.num(v), Math.max(...rows.map((r) => Math.max(r.sales, r.bookings_target))) * 1.1);
+    bullets("bConv", rows, "conversion", "conversion_target", (v) => f.pct(v, 1), 0.5);
+    document.getElementById("pnlMonth").textContent = f.month(m);
+    table.update(rows);
+  }
+  function charts() {
+    const per = (k) => months.map((m) => tm.filter((r) => r.month === m).reduce((a, r) => a + r[k], 0));
+    MI.plot("pnl", [
+      { x: months, y: per("agent_cost"), name: "Agent cost", type: "bar", marker: { color: MI.series(1), line: { color: MI.css("--surface-1"), width: 1 } }, hovertemplate: "Agent cost €%{y:,.0f}<extra></extra>" },
+      { x: months, y: per("telephony_fees"), name: "Telephony fees", type: "bar", marker: { color: MI.series(2), line: { color: MI.css("--surface-1"), width: 1 } }, hovertemplate: "Telephony €%{y:,.0f}<extra></extra>" },
+      { x: months, y: per("revenue"), name: "Revenue", type: "scatter", mode: "lines+markers", line: { color: MI.css("--text-primary"), width: 2 }, hovertemplate: "Revenue €%{y:,.0f}<extra></extra>" },
+    ], { barmode: "stack", hovermode: "x unified", xaxis: xm, yaxis: { tickprefix: "€", tickformat: "~s" } });
+    const z = TEAM_ORDER.map((t) => months.map((m) => { const r = tm.find((x) => x.team === t && x.month === m); return r ? r.sales / r.bookings_target - 1 : null; }));
+    const lim = Math.max(...z.flat().map((v) => Math.abs(v ?? 0)));
+    MI.plot("attain", [{ type: "heatmap", x: months, y: TEAM_ORDER, z, zmid: 0, zmin: -lim, zmax: lim, xgap: 2, ygap: 2,
+      colorscale: [[0, MI.css("--div-pos")], [0.5, MI.css("--div-mid")], [1, MI.css("--div-neg")]],
+      text: z.map((row) => row.map((v) => (v == null ? "" : `${v >= 0 ? "+" : ""}${Math.round(v * 100)}%`))), texttemplate: "%{text}", textfont: { size: 10, color: MI.css("--text-primary") },
+      hovertemplate: "%{y}, %{x}: %{text} vs target<extra></extra>", colorbar: { tickformat: "+.0%", thickness: 10, outlinewidth: 0 } }],
+      { xaxis: xm, margin: { l: 90, r: 10, t: 10, b: 36 }, yaxis: { autorange: "reversed" } });
+  }
+  document.getElementById("month").onchange = update;
+  update(); charts(); addEventListener("themechange", () => { update(); charts(); });
+  document.getElementById("terms").innerHTML = `Illustrative contract terms: €${E.fee_per_inbound_call.toFixed(2)} per answered inbound call, €${E.fee_per_welcome_call.toFixed(2)} per completed welcome call,
+    ${(E.commission * 100).toFixed(0)}% commission on booking and upsell value. Costs: €${E.agent_cost_per_hour} per scheduled agent hour (loaded), telephony €${E.tel_in_per_min}/min inbound
+    including queue time, €${E.tel_out_per_min}/min outbound.`;
+  document.getElementById("foot").textContent = `Simulated period ${meta.period_start} to ${meta.period_end} · built ${meta.built_utc} UTC · EUR`;
+})();
+</script>
+</body>
+</html>
